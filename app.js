@@ -901,7 +901,7 @@ async function renderHexagramToCanvas(data) {
     ]);
 
     const W = 1160;
-    const SCALE = 1.5; // 1740px PNG lossless export (< 2000px để Zalo/Facebook giữ nguyên độ nét)
+    const SCALE = 2; // 2320px PNG lossless export (tối ưu độ nét cho Zalo HD, Messenger & Facebook)
     const padX = 28;
     const contentW = W - padX * 2; // 1104px
 
