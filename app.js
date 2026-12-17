@@ -202,6 +202,9 @@ const LUC_THU = {
 
 // Store generated image data URL
 let currentImageDataUrl = null;
+let currentImageBlob = null;
+let currentImageFile = null;
+let cachedAvatarImg = null;
 let currentHexData = null;
 let currentTuViData = null;
 let currentTabType = 'default';
@@ -253,46 +256,82 @@ function calculateSolarTermDate(year, termIndex) {
     return new Date(Date.UTC(yy, month - 1, Math.floor(day), Math.floor(totalSec / 3600), Math.floor((totalSec % 3600) / 60)));
 }
 
-function calculateCanChi(dateInput) {
-    let d = new Date(dateInput);
-    if (d.getHours() >= 23) d.setDate(d.getDate() + 1);
+const GAN_MAP = { '甲': 'Giáp', '乙': 'Ất', '丙': 'Bính', '丁': 'Đinh', '戊': 'Mậu', '己': 'Kỷ', '庚': 'Canh', '辛': 'Tân', '壬': 'Nhâm', '癸': 'Quý' };
+const ZHI_MAP = { '子': 'Tý', '丑': 'Sửu', '寅': 'Dần', '卯': 'Mão', '辰': 'Thìn', '巳': 'Tỵ', '午': 'Ngọ', '未': 'Mùi', '申': 'Thân', '酉': 'Dậu', '戌': 'Tuất', '亥': 'Hợi' };
+const SOLAR_TERM_NAMES_VI = {
+    '立春': 'Lập Xuân', '雨水': 'Vũ Thủy', '惊蛰': 'Kinh Trập', '春分': 'Xuân Phân',
+    '清明': 'Thanh Minh', '谷雨': 'Cốc Vũ', '立夏': 'Lập Hạ', '小满': 'Tiểu Mãn',
+    '芒种': 'Mang Chủng', '夏至': 'Hạ Chí', '小暑': 'Tiểu Thử', '大暑': 'Đại Thử',
+    '立秋': 'Lập Thu', '处暑': 'Xử Thử', '白露': 'Bạch Lộ', '秋分': 'Thu Phân',
+    '寒露': 'Hàn Lộ', '霜降': 'Sương Giáng', '立冬': 'Lập Đông', '小雪': 'Tiểu Tuyết',
+    '大雪': 'Đại Tuyết', '冬至': 'Đông Chí', '小寒': 'Tiểu Hàn', '大寒': 'Đại Hàn'
+};
 
-    const y = d.getFullYear();
-    const a = Math.floor((14 - (d.getMonth() + 1)) / 12);
-    const yJD = d.getFullYear() + 4800 - a;
-    const mJD = (d.getMonth() + 1) + 12 * a - 3;
-    const jd = d.getDate() + Math.floor((153 * mJD + 2) / 5) + 365 * yJD + Math.floor(yJD / 4) - Math.floor(yJD / 100) + Math.floor(yJD / 400) - 32045;
+function getExactSolarTermName(actualDate, y, terms, termsPrev) {
+    const termNames = ['Tiểu Hàn', 'Đại Hàn', 'Lập Xuân', 'Vũ Thủy', 'Kinh Trập', 'Xuân Phân', 'Thanh Minh', 'Cốc Vũ', 'Lập Hạ', 'Tiểu Mãn', 'Mang Chủng', 'Hạ Chí', 'Tiểu Thử', 'Đại Thử', 'Lập Thu', 'Xử Thử', 'Bạch Lộ', 'Thu Phân', 'Hàn Lộ', 'Sương Giáng', 'Lập Đông', 'Tiểu Tuyết', 'Đại Tuyết', 'Đông Chí'];
+    if (actualDate < terms[0]) {
+        if (actualDate >= termsPrev[23]) return termNames[23];
+        if (actualDate >= termsPrev[22]) return termNames[22];
+        return termNames[23];
+    }
+    for (let i = 23; i >= 0; i--) {
+        if (actualDate >= terms[i]) {
+            return termNames[i];
+        }
+    }
+    return termNames[0];
+}
+
+function parseDatePartsWithTimezone(dateInput) {
+    let input = String(dateInput).trim();
+    if (!input.includes('Z') && !input.includes('+') && !input.match(/-\d{2}:\d{2}$/)) {
+        const tzEl = typeof document !== 'undefined' ? document.getElementById('inputTimezone') : null;
+        input = input + (tzEl ? tzEl.value : (window.customTimezone || '+07:00'));
+    }
+    const actualDate = new Date(input);
+    let targetYear, targetMonth, targetDay, targetHour, targetMinute;
+
+    const tzMatch = input.match(/([+-]\d{2}):?(\d{2})$/);
+    if (tzMatch) {
+        const sign = tzMatch[1].startsWith('-') ? -1 : 1;
+        const tzHours = parseInt(tzMatch[1].replace('+', '').replace('-', ''), 10);
+        const tzMins = parseInt(tzMatch[2], 10);
+        const offsetTotalMinutes = sign * (tzHours * 60 + tzMins);
+
+        const targetLocalMs = actualDate.getTime() + offsetTotalMinutes * 60000;
+        const targetDateObj = new Date(targetLocalMs);
+        targetYear = targetDateObj.getUTCFullYear();
+        targetMonth = targetDateObj.getUTCMonth() + 1;
+        targetDay = targetDateObj.getUTCDate();
+        targetHour = targetDateObj.getUTCHours();
+        targetMinute = targetDateObj.getUTCMinutes();
+    } else {
+        targetYear = actualDate.getFullYear();
+        targetMonth = actualDate.getMonth() + 1;
+        targetDay = actualDate.getDate();
+        targetHour = actualDate.getHours();
+        targetMinute = actualDate.getMinutes();
+    }
+    return { actualDate, targetYear, targetMonth, targetDay, targetHour, targetMinute };
+}
+
+function calculateCanChi(dateInput) {
+    const { actualDate, targetYear, targetMonth, targetDay, targetHour, targetMinute } = parseDatePartsWithTimezone(dateInput);
+
+    // Tính Can Chi Ngày và Giờ theo giờ địa phương (từ 23h sang ngày mới, tách biệt khỏi actualDate)
+    let dayCalc = new Date(Date.UTC(targetYear, targetMonth - 1, targetDay, targetHour, targetMinute));
+    if (targetHour >= 23) {
+        dayCalc.setUTCDate(dayCalc.getUTCDate() + 1);
+    }
+
+    const yJD = dayCalc.getUTCFullYear() + 4800 - Math.floor((14 - (dayCalc.getUTCMonth() + 1)) / 12);
+    const mJD = (dayCalc.getUTCMonth() + 1) + 12 * Math.floor((14 - (dayCalc.getUTCMonth() + 1)) / 12) - 3;
+    const jd = dayCalc.getUTCDate() + Math.floor((153 * mJD + 2) / 5) + 365 * yJD + Math.floor(yJD / 4) - Math.floor(yJD / 100) + Math.floor(yJD / 400) - 32045;
 
     const canNgayIdx = (jd + 9) % 10;
     const chiNgayIdx = (jd + 1) % 12;
 
-    const terms = getSolarTerm(y);
-    const termsPrev = getSolarTerm(y - 1);
-    const lapXuan = terms[2];
-
-    let solarYear = d < lapXuan ? y - 1 : y;
-    let canNamIdx = (solarYear - 4) % 10;
-    if (canNamIdx < 0) canNamIdx += 10;
-    let chiNamIdx = (solarYear - 4) % 12;
-    if (chiNamIdx < 0) chiNamIdx += 12;
-
-    let chiThangIdx = 1;
-    if (d >= termsPrev[22] && d < terms[0]) {
-        chiThangIdx = 0;
-    } else {
-        const checkOrder = [22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0];
-        const mapping = { 2: 2, 4: 3, 6: 4, 8: 5, 10: 6, 12: 7, 14: 8, 16: 9, 18: 10, 20: 11, 22: 0, 0: 1 };
-        for (let tIdx of checkOrder) {
-            if (d >= terms[tIdx]) {
-                chiThangIdx = mapping[tIdx];
-                break;
-            }
-        }
-    }
-
-    const canThangIdx = ((canNamIdx * 2 + 2) + (chiThangIdx - 2 + 12)) % 10;
-
-    let h = d.getHours();
+    let h = targetHour;
     const chiGioIdx = (h >= 23 || h < 1) ? 0 : Math.floor((h + 1) / 2) % 12;
     const canGioIdx = (((canNgayIdx % 5) * 2) + chiGioIdx) % 10;
 
@@ -300,10 +339,70 @@ function calculateCanChi(dateInput) {
     const tk1 = CHI[(diff - 2 + 12) % 12];
     const tk2 = CHI[(diff - 1 + 12) % 12];
 
-    let dayOfYear = Math.floor((d - new Date(y, 0, 0)) / 86400000);
-    const termNames = ['Tiểu Hàn', 'Đại Hàn', 'Lập Xuân', 'Vũ Thủy', 'Kinh Trập', 'Xuân Phân', 'Thanh Minh', 'Cốc Vũ', 'Lập Hạ', 'Tiểu Mãn', 'Mang Chủng', 'Hạ Chí', 'Tiểu Thử', 'Đại Thử', 'Lập Thu', 'Xử Thử', 'Bạch Lộ', 'Thu Phân', 'Hàn Lộ', 'Sương Giáng', 'Lập Đông', 'Tiểu Tuyết', 'Đại Tuyết', 'Đông Chí'];
-    let tIdx = Math.floor(dayOfYear / 15.22);
-    if (tIdx > 23) tIdx = 23;
+    // Ưu tiên sử dụng thư viện Lunar (độ chính xác thiên văn cao nhất theo chuẩn Tử Kim Sơn / VSOP87)
+    if (typeof Solar !== 'undefined' && typeof Lunar !== 'undefined') {
+        const msBeijing = actualDate.getTime() + 8 * 3600 * 1000 + 59 * 1000;
+        const bDate = new Date(msBeijing);
+        const solar = Solar.fromYmdHms(
+            bDate.getUTCFullYear(),
+            bDate.getUTCMonth() + 1,
+            bDate.getUTCDate(),
+            bDate.getUTCHours(),
+            bDate.getUTCMinutes(),
+            bDate.getUTCSeconds()
+        );
+        const lunar = solar.getLunar();
+
+        const yGz = lunar.getYearInGanZhiExact();
+        const canNam = GAN_MAP[yGz[0]] || yGz[0];
+        const chiNam = ZHI_MAP[yGz[1]] || yGz[1];
+
+        const mGz = lunar.getMonthInGanZhiExact();
+        const canThang = GAN_MAP[mGz[0]] || mGz[0];
+        const chiThang = ZHI_MAP[mGz[1]] || mGz[1];
+
+        const prevJq = lunar.getPrevJieQi(false);
+        const rawJqName = prevJq ? prevJq.getName() : '';
+        const tietKhi = SOLAR_TERM_NAMES_VI[rawJqName] || rawJqName;
+
+        return {
+            nam: { can: canNam, chi: chiNam },
+            thang: { can: canThang, chi: chiThang, hanh: NGU_HANH_CHI[chiThang] },
+            ngay: { can: CAN[canNgayIdx], chi: CHI[chiNgayIdx], hanh: NGU_HANH_CHI[CHI[chiNgayIdx]] },
+            gio: { can: CAN[canGioIdx], chi: CHI[chiGioIdx] },
+            tuanKhong: [tk1, tk2],
+            tietKhi: tietKhi
+        };
+    }
+
+    // Thuật toán dự phòng Jean Meeus (đã tách mốc actualDate không bị nhảy ngày ở 23h)
+    const actualYear = actualDate.getFullYear();
+    const terms = getSolarTerm(actualYear);
+    const termsPrev = getSolarTerm(actualYear - 1);
+    const lapXuan = terms[2];
+
+    let solarYear = actualDate < lapXuan ? actualYear - 1 : actualYear;
+    let canNamIdx = (solarYear - 4) % 10;
+    if (canNamIdx < 0) canNamIdx += 10;
+    let chiNamIdx = (solarYear - 4) % 12;
+    if (chiNamIdx < 0) chiNamIdx += 12;
+
+    let chiThangIdx = 1;
+    if (actualDate >= termsPrev[22] && actualDate < terms[0]) {
+        chiThangIdx = 0;
+    } else {
+        const checkOrder = [22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0];
+        const mapping = { 2: 2, 4: 3, 6: 4, 8: 5, 10: 6, 12: 7, 14: 8, 16: 9, 18: 10, 20: 11, 22: 0, 0: 1 };
+        for (let tIdx of checkOrder) {
+            if (actualDate >= terms[tIdx]) {
+                chiThangIdx = mapping[tIdx];
+                break;
+            }
+        }
+    }
+
+    const canThangIdx = ((canNamIdx * 2 + 2) + (chiThangIdx - 2 + 12)) % 10;
+    const exactTermName = getExactSolarTermName(actualDate, actualYear, terms, termsPrev);
 
     return {
         nam: { can: CAN[canNamIdx], chi: CHI[chiNamIdx] },
@@ -311,7 +410,7 @@ function calculateCanChi(dateInput) {
         ngay: { can: CAN[canNgayIdx], chi: CHI[chiNgayIdx], hanh: NGU_HANH_CHI[CHI[chiNgayIdx]] },
         gio: { can: CAN[canGioIdx], chi: CHI[chiGioIdx] },
         tuanKhong: [tk1, tk2],
-        tietKhi: termNames[tIdx]
+        tietKhi: exactTermName
     };
 }
 
@@ -504,17 +603,27 @@ function processDivination() {
     const isMaiHoa = (currentTab === 'serial' || currentTab === 'number');
     currentHexData = calculateHexagramData(lines, calendar, methodText, formattedDate, isMaiHoa);
 
-    // Show loading
-    document.getElementById('loading-overlay').classList.add('visible');
+    // Hiển thị ngay khung kết quả tức thì và cuộn nhẹ tới kết quả
+    const resultSec = document.getElementById('resultSection');
+    if (resultSec) {
+        resultSec.classList.add('visible');
+        resultSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
 
-    // Render HTML for capture
-    renderCaptureHTML(currentHexData);
+    const imageDisplay = document.getElementById('imageDisplay');
+    if (imageDisplay) {
+        imageDisplay.innerHTML = `
+            <div style="text-align:center; padding: 36px 20px; background: #fefee5;">
+                <div class="spinner" style="width:38px; height:38px; border-width:3px; margin: 0 auto 12px;"></div>
+                <div style="color: #334155; font-size: 15px; font-weight: 600;">Đang tạo ảnh kết quả sắc nét...</div>
+            </div>
+        `;
+    }
 
-    // Capture image after a short delay to ensure rendering
-    // Capture image after a short delay to ensure rendering
-    setTimeout(() => {
+    // Render Native HD Canvas với độ trễ tối thiểu
+    requestAnimationFrame(() => {
         captureAndDisplayImage();
-    }, 100);
+    });
 }
 
 
@@ -547,219 +656,728 @@ function getLifeStage(el, baseChi) {
     return LIFE_STAGES[diff];
 }
 
-function renderHexVisual(lines, isChanged) {
-    const bits = lines.map(v => getBit(v, isChanged));
-    let html = '';
+// ============================================
+// HD CANVAS HELPERS & IMAGE EXPORT
+// ============================================
 
-    for (let i = 5; i >= 0; i--) {
-        const isMoving = (lines[i] === 0 || lines[i] === 3);
-        const moveClass = isMoving ? 'moving' : '';
-        html += `<div class="gua-line ${bits[i] === '1' ? 'yang' : 'yin'} ${moveClass}"></div>`;
-    }
+const VI_FONT_SAMPLE = 'AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz0123456789ÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬĐÉÈẺẼẸÊẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÚÙỦŨỤƯỨỪỬỮỰÝỲỶỸỴáàảãạăắằẳẵặâấầẩẫậđéèẻẽẹêếềểễệíìỉĩịóòỏõọôốồổỗộơớờởỡợúùủũụưứừửữựýỳỷỹỵ';
 
-    return `<div class="gua-container">${html}</div>`;
+function isIOS() {
+    if (typeof navigator === 'undefined') return false;
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
-function renderCaptureHTML(data) {
-    const {
-        mainName, changedName, palaceName, info,
-        mainAttr, changedPalaceName, changedAttr,
-        linesData, shensha, dateInfo, methodText, lines, formattedDate, palaceEl
-    } = data;
+function dataURItoBlob(dataURI) {
+    if (!dataURI || typeof dataURI !== 'string') return null;
+    try {
+        const parts = dataURI.split(',');
+        if (parts.length < 2) return null;
+        const byteString = atob(parts[1]);
+        const mimeMatch = parts[0].match(/:(.*?);/);
+        const mimeString = mimeMatch ? mimeMatch[1] : 'image/png';
+        const ab = new ArrayBuffer(byteString.length);
+        const ia = new Uint8Array(ab);
+        for (let i = 0; i < byteString.length; i++) {
+            ia[i] = byteString.charCodeAt(i);
+        }
+        return new Blob([ab], { type: mimeString });
+    } catch (e) {
+        console.warn('dataURItoBlob error:', e);
+        return null;
+    }
+}
 
-    // Construct HTML using the prepared data
-    let rowsHtml = '';
+function prepareFile(blob, filename) {
+    if (!blob || typeof File === 'undefined') return null;
+    try {
+        return new File([blob], filename || 'image.png', {
+            type: blob.type || 'image/png',
+            lastModified: Date.now()
+        });
+    } catch (e) {
+        return null;
+    }
+}
 
-    // Lines are stored 0-5 (Hào 1-6), display 6-1
-    for (let i = 5; i >= 0; i--) {
-        const line = linesData[i];
-        const rowClass = line.isMoving ? 'row-moving' : 'row-static';
+function directDownload(blob, filename, dataUrl) {
+    const safeName = filename || 'luchao-image.png';
+    let downloadUrl = '';
+    let isObjectUrl = false;
 
-        let sym = (line.val === 1) ? '—' : (line.val === 2) ? '--' : (line.val === 3) ? 'O' : 'X';
+    if (blob) {
+        downloadUrl = URL.createObjectURL(blob);
+        isObjectUrl = true;
+    } else if (dataUrl) {
+        downloadUrl = dataUrl;
+    } else {
+        return false;
+    }
 
-        let sy = '';
-        if (line.isShi) sy = `<span class="marker-the">Thế</span>`;
-        if (line.isYing) sy = `<span class="marker-ung">Ứng</span>`;
+    const link = document.createElement('a');
+    link.download = safeName;
+    link.href = downloadUrl;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
 
-        let phucHtml = '-';
-        if (line.phucThan) {
-            phucHtml = `<span class="phuc-than">${line.phucThan.rel} - ${line.phucThan.branch}</span>`;
+    setTimeout(() => {
+        if (link.parentNode) {
+            link.parentNode.removeChild(link);
+        }
+        if (isObjectUrl) {
+            URL.revokeObjectURL(downloadUrl);
+        }
+    }, 1000);
+
+    return true;
+}
+
+async function saveOrShare(opts) {
+    opts = opts || {};
+    const filename = opts.filename || 'luchao-image.png';
+    const title = opts.title || filename;
+    const text = opts.text || '';
+    const onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : () => {};
+    const onError = typeof opts.onError === 'function' ? opts.onError : () => {};
+
+    const dataUrl = opts.dataUrl || '';
+    const blob = opts.blob || (dataUrl ? dataURItoBlob(dataUrl) : null);
+    const shareFile = opts.file || (blob ? prepareFile(blob, filename) : null);
+
+    if (!blob && !dataUrl) {
+        onError('Chưa có ảnh để tải!');
+        return false;
+    }
+
+    // 1. iOS (iPhone / iPad): Native Share Sheet để lưu vào Thư viện Ảnh
+    if (isIOS() && shareFile && typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
+        try {
+            if (navigator.canShare({ files: [shareFile] })) {
+                const sharePayload = { files: [shareFile], title: title };
+                if (text) sharePayload.text = text;
+                await navigator.share(sharePayload);
+                onSuccess('Đã chia sẻ / lưu ảnh thành công!');
+                return true;
+            }
+        } catch (err) {
+            if (err && err.name === 'AbortError') {
+                return false;
+            }
+            console.warn('iOS Native share failed, falling back to download:', err);
+        }
+    }
+
+    // 2. Android & Desktop: Tải file PNG trực tiếp
+    const ok = directDownload(blob, filename, dataUrl);
+    if (ok) {
+        onSuccess('Đã tải ảnh HD về máy thành công!');
+        return true;
+    }
+
+    onError('Không thể tải ảnh. Vui lòng thử lại!');
+    return false;
+}
+
+/**
+ * Kỹ thuật "Mực in" giúp nét chữ tiếng Việt trên Canvas 2D sắc cạnh, đậm đà và dễ đọc.
+ */
+function enableInkText(ctx, ratio) {
+    if (!ctx || ctx.__inkEnabled) return;
+    ctx.__inkEnabled = true;
+    const r = typeof ratio === 'number' ? ratio : 0.22;
+    const originalFillText = ctx.fillText.bind(ctx);
+    ctx.fillText = function (text, x, y, maxWidth) {
+        const font = this.font || '';
+        const pxMatch = font.match(/([\d.]+)px/);
+        const px = pxMatch ? parseFloat(pxMatch[1]) : 18;
+        const isBold = /bold|700|800|900/i.test(font);
+        const stem = isBold ? 0.12 : 0.08;
+        const w = px * stem * r;
+        if (w > 0 && typeof this.fillStyle === 'string') {
+            this.save();
+            this.lineJoin = 'round';
+            this.miterLimit = 2;
+            this.lineWidth = w;
+            this.strokeStyle = this.fillStyle;
+            if (maxWidth !== undefined) this.strokeText(text, x, y, maxWidth);
+            else this.strokeText(text, x, y);
+            this.restore();
+        }
+        if (maxWidth !== undefined) originalFillText(text, x, y, maxWidth);
+        else originalFillText(text, x, y);
+    };
+}
+
+function waitForFonts(fontSpecs, timeoutMs) {
+    if (typeof document === 'undefined' || !document.fonts) {
+        return Promise.resolve();
+    }
+    const ms = typeof timeoutMs === 'number' ? timeoutMs : 3000;
+    const specs = Array.isArray(fontSpecs) ? fontSpecs : [];
+    const loaders = specs.map(spec =>
+        document.fonts.load(spec, VI_FONT_SAMPLE).catch(() => [])
+    );
+    return Promise.race([
+        Promise.all(loaders).then(() => document.fonts.ready),
+        new Promise(resolve => setTimeout(resolve, ms))
+    ]).catch(() => {});
+}
+
+function loadAvatarImage(src) {
+    if (cachedAvatarImg && cachedAvatarImg.complete && cachedAvatarImg.naturalWidth > 0) {
+        return Promise.resolve(cachedAvatarImg);
+    }
+    return new Promise(resolve => {
+        const img = new Image();
+        img.onload = () => {
+            cachedAvatarImg = img;
+            resolve(img);
+        };
+        img.onerror = () => {
+            console.warn('Không tải được ảnh đại diện:', src);
+            resolve(null);
+        };
+        img.src = src;
+    });
+}
+
+function drawCanvasRoundRect(ctx, x, y, w, h, r) {
+    if (typeof ctx.roundRect === 'function') {
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+        return;
+    }
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+}
+
+function drawCanvasSpans(ctx, spans, startX, y) {
+    let curX = startX;
+    for (const span of spans) {
+        ctx.font = span.font || '18px Inter, sans-serif';
+        ctx.fillStyle = span.color || '#000000';
+        ctx.fillText(span.text, curX, y);
+        curX += ctx.measureText(span.text).width;
+    }
+    return curX;
+}
+
+function fitMethodText(ctx, prefixWidth, methodText, maxTotalWidth) {
+    const raw = String(methodText || '');
+    ctx.font = 'bold 18px Inter, sans-serif';
+    if (prefixWidth + ctx.measureText(raw).width <= maxTotalWidth) {
+        return raw;
+    }
+    const avail = Math.max(80, maxTotalWidth - prefixWidth);
+    let trimmed = raw;
+    while (trimmed.length > 3 && ctx.measureText(trimmed + '…').width > avail) {
+        trimmed = trimmed.slice(0, -1);
+    }
+    return trimmed.length < raw.length ? trimmed + '…' : raw;
+}
+
+async function renderHexagramToCanvas(data) {
+    const [, avatarImg] = await Promise.all([
+        waitForFonts([
+            '400 16px Inter',
+            '400 17px Inter',
+            '400 18px Inter',
+            '700 16px Inter',
+            '700 17px Inter',
+            '700 18px Inter',
+            '700 19px Inter',
+            '700 20px Inter',
+            '700 22px Inter',
+            'italic 700 18px Inter'
+        ], 1800),
+        loadAvatarImage('bong.jpg')
+    ]);
+
+    const W = 1160;
+    const SCALE = 1.5; // 1740px PNG lossless export (< 2000px để Zalo/Facebook giữ nguyên độ nét)
+    const padX = 28;
+    const contentW = W - padX * 2; // 1104px
+
+    const shenshaList = Array.isArray(data.shensha) ? data.shensha : [];
+    const shenshaRows = Math.ceil(shenshaList.length / 4);
+    const ssItemH = 34;
+    const ssRowGap = 4;
+
+    // Header 4 dòng bên trái + cụm Liên hệ & Avatar tròn bên phải
+    const yDiv1 = 160;
+    const yHexTitle = yDiv1 + 36;
+    const yBarsStart = yHexTitle + 20;
+    const yFam = yBarsStart + 6 * 24 + 14;
+    const hasHoNgam = !!(data.hoData && data.ngamResult && data.ngamResult.length > 0);
+    const yDiv2 = yFam + (hasHoNgam ? 42 : 24);
+
+    const tableTop = yDiv2 + 14;
+    const tableHeadH = 38;
+    const rowH = 38;
+    const rowStartY = tableTop + tableHeadH;
+    const tableBottom = rowStartY + 6 * rowH;
+
+    const ssTop = tableBottom + 14;
+    const gridStartY = ssTop + 42;
+    const H = Math.ceil(gridStartY + shenshaRows * (ssItemH + ssRowGap) + 26);
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = Math.round(W * SCALE);
+    canvas.height = Math.round(H * SCALE);
+    ctx.scale(SCALE, SCALE);
+
+    enableInkText(ctx, 0.22);
+
+    // 1. Nền giấy vàng kem #fefee5 + khung viền tinh tế
+    ctx.fillStyle = '#fefee5';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.strokeStyle = '#d4ccb4';
+    ctx.lineWidth = 2;
+    drawCanvasRoundRect(ctx, 10, 10, W - 20, H - 20, 18);
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. Khối Header: Avatar tròn kiểu Facebook (phải) + SĐT cạnh trái avatar + 4 dòng thông tin (trái)
+    const headerMidY = 88;
+    const avatarR = 52; // Đường kính 104px
+    const avatarCx = W - padX - avatarR - 2;
+    const avatarCy = headerMidY;
+    const contactRightX = avatarCx - avatarR - 18;
+
+    // Đo độ rộng cụm liên hệ để giữ khoảng an toàn tuyệt đối với chữ bên trái
+    ctx.font = 'bold 22px Inter, sans-serif';
+    const wBong = ctx.measureText('Bống').width;
+    ctx.font = 'italic bold 18px Inter, sans-serif';
+    const wPhone = ctx.measureText('0859.343.686 (ZALO)').width;
+    const contactLeftX = contactRightX - Math.max(wBong, wPhone);
+    const maxLeftWidth = contactLeftX - padX - 24;
+
+    // Vẽ Avatar tròn (bong.jpg) với bóng đổ nhẹ & viền đôi hài hòa giấy kem
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.14)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = '#fefee5';
+    ctx.beginPath();
+    ctx.arc(avatarCx, avatarCy, avatarR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    if (avatarImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(avatarCx, avatarCy, avatarR - 1, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+
+        const imgRatio = avatarImg.width / avatarImg.height;
+        const boxSize = avatarR * 2;
+        let drawW = boxSize;
+        let drawH = boxSize;
+        if (imgRatio > 1) {
+            drawW = boxSize * imgRatio;
+        } else if (imgRatio < 1) {
+            drawH = boxSize / imgRatio;
+        }
+        ctx.drawImage(
+            avatarImg,
+            avatarCx - drawW / 2,
+            avatarCy - drawH / 2,
+            drawW,
+            drawH
+        );
+        ctx.restore();
+    }
+
+    // Viền đôi mượt quanh avatar tròn
+    ctx.save();
+    ctx.strokeStyle = '#fefee5';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(avatarCx, avatarCy, avatarR - 1, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#c8b48a';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(avatarCx, avatarCy, avatarR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Vẽ cụm Bống + SĐT Zalo ngay bên trái cạnh ảnh đại diện
+    ctx.save();
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 22px Inter, sans-serif';
+    ctx.fillStyle = '#c62741';
+    ctx.fillText('Bống', contactRightX, headerMidY - 8);
+
+    ctx.font = 'italic bold 18px Inter, sans-serif';
+    ctx.fillStyle = '#1a1a1a';
+    ctx.fillText('0859.343.686 (ZALO)', contactRightX, headerMidY + 20);
+    ctx.restore();
+
+    // Vẽ 4 dòng thông tin Header bên trái
+    ctx.textAlign = 'left';
+    let hy = 48;
+
+    const line1Prefix = [
+        { text: 'Ngày giờ: ', font: 'bold 18px Inter, sans-serif', color: '#000000' },
+        { text: (data.formattedDate || '') + '    ', font: '18px Inter, sans-serif', color: '#000000' },
+        { text: 'Phương pháp: ', font: 'bold 18px Inter, sans-serif', color: '#000000' }
+    ];
+    let prefixW = 0;
+    for (const sp of line1Prefix) {
+        ctx.font = sp.font;
+        prefixW += ctx.measureText(sp.text).width;
+    }
+    const safeMethod = fitMethodText(ctx, prefixW, data.methodText || '', maxLeftWidth);
+    line1Prefix.push({ text: safeMethod, font: 'bold 18px Inter, sans-serif', color: '#000000' });
+    drawCanvasSpans(ctx, line1Prefix, padX, hy);
+    hy += 30;
+
+    drawCanvasSpans(ctx, [
+        { text: 'Can chi: ', font: 'bold 18px Inter, sans-serif', color: '#000000' },
+        { text: data.dateInfo.fullCanChi || '', font: '18px Inter, sans-serif', color: '#000000' }
+    ], padX, hy);
+    hy += 30;
+
+    drawCanvasSpans(ctx, [
+        { text: 'Tiết khí: ', font: 'bold 18px Inter, sans-serif', color: '#000000' },
+        { text: (data.dateInfo.tietKhi || '') + '    ', font: '18px Inter, sans-serif', color: '#000000' },
+        { text: 'Tuần Không: ', font: 'bold 18px Inter, sans-serif', color: '#000000' },
+        { text: data.dateInfo.tuanKhong || '', font: 'bold 18px Inter, sans-serif', color: '#e60000' }
+    ], padX, hy);
+    hy += 30;
+
+    drawCanvasSpans(ctx, [
+        { text: 'Nhật Thần: ', font: 'bold 18px Inter, sans-serif', color: '#000000' },
+        { text: (data.dateInfo.nhatThan || '') + '    ', font: 'bold 18px Inter, sans-serif', color: '#e60000' },
+        { text: 'Nguyệt Lệnh: ', font: 'bold 18px Inter, sans-serif', color: '#000000' },
+        { text: data.dateInfo.nguyetLenh || '', font: 'bold 18px Inter, sans-serif', color: '#e60000' }
+    ], padX, hy);
+
+    ctx.strokeStyle = '#888888';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(padX, yDiv1);
+    ctx.lineTo(W - padX, yDiv1);
+    ctx.stroke();
+
+    // 3. Khu Vực Hình Quẻ (Quẻ Chủ - Quẻ Hỗ nếu có - Quẻ Biến)
+    const drawSingleHex = (centerX, titleText, linesArr, useChanged, familyText) => {
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 20px Inter, sans-serif';
+        ctx.fillStyle = '#c41e3a';
+        ctx.fillText((titleText || '').toUpperCase(), centerX, yHexTitle);
+
+        const bits = linesArr.map(v => getBit(v, useChanged));
+        for (let i = 5; i >= 0; i--) {
+            const lineIdx = 5 - i;
+            const lineY = yBarsStart + lineIdx * 24;
+            const isMoving = linesArr[i] === 0 || linesArr[i] === 3;
+            const barColor = isMoving ? '#e60000' : '#1a1a1a';
+            const isYang = bits[i] === '1';
+            ctx.fillStyle = barColor;
+            if (isYang) {
+                ctx.fillRect(centerX - 55, lineY, 110, 16);
+            } else {
+                ctx.fillRect(centerX - 55, lineY, 46, 16);
+                ctx.fillRect(centerX - 55 + 46 + 18, lineY, 46, 16);
+            }
         }
 
-        const isTK = line.isTK ? 'K' : '-';
-        const isCTK = line.isCTK ? 'K' : '-';
+        ctx.font = 'bold 17px Inter, sans-serif';
+        ctx.fillStyle = '#333333';
+        ctx.fillText(familyText.toUpperCase(), centerX, yFam);
+    };
 
-        // Changed part (Quẻ Biến)
-        let cRel = line.changed ? line.changed.relation : getRelation(line.hanh, data.palaceEl); // Default to main if not moving/changed logic handled in calc
-        // Actually, for static lines, the relation is same as main if we consider it doesn't change. 
-        // But in the original code: 
-        // const cTriName = (i <= 3) ? QUAI_SO[cInIdx].name : QUAI_SO[cOutIdx].name;
-        // const cBranch = NAP_GIAP[cTriName][idx];
-        // const cEl = NGU_HANH_CHI[cBranch];
-        // const cRel = getRelation(cEl, palaceEl);
-        // This logic runs for ALL lines in original code.
-        // In my calc function I should preserve this.
-
-        rowsHtml += `
-        <tr class="${rowClass}">
-            <td>${sym}</td>
-            <td>${sy}</td>
-            <td>${line.relation}</td>
-            <td>${line.chi}-${line.hanh}</td>
-            <td>${phucHtml}</td>
-            <td>${isTK}</td>
-            <td class="sep-col">${line.changed.relation}</td>
-            <td>${line.changed.branch}-${line.changed.hanh}</td>
-            <td>${line.lucThu}</td>
-            <td>${isCTK}</td>
-            <td>${line.tsNgay}</td>
-            <td>${line.tsThang}</td>
-        </tr>`;
+    if (data.hoData) {
+        const cXMain = 220, cXHo = 580, cXChanged = 940;
+        drawSingleHex(
+            cXMain,
+            data.mainName,
+            data.lines,
+            false,
+            `HỌ ${data.palaceName}${data.mainAttr ? ' - ' + data.mainAttr : ''}`
+        );
+        drawSingleHex(
+            cXHo,
+            data.hoData.name,
+            data.hoData.lines,
+            false,
+            `HỌ ${data.hoData.palaceName}${data.hoData.attr ? ' - ' + data.hoData.attr : ''}`
+        );
+        drawSingleHex(
+            cXChanged,
+            data.changedName,
+            data.lines,
+            true,
+            `HỌ ${data.changedPalaceName}${data.changedAttr ? ' - ' + data.changedAttr : ''}`
+        );
+        if (data.ngamResult && data.ngamResult.length > 0) {
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 15px Inter, sans-serif';
+            ctx.fillStyle = '#000000';
+            ctx.fillText(data.ngamResult.join(', ').toUpperCase(), cXHo, yFam + 24);
+        }
+    } else {
+        const cXMain = 320, cXChanged = 840;
+        drawSingleHex(
+            cXMain,
+            data.mainName,
+            data.lines,
+            false,
+            `HỌ ${data.palaceName}${data.mainAttr ? ' - ' + data.mainAttr : ''}`
+        );
+        drawSingleHex(
+            cXChanged,
+            data.changedName,
+            data.lines,
+            true,
+            `HỌ ${data.changedPalaceName}${data.changedAttr ? ' - ' + data.changedAttr : ''}`
+        );
+        if (data.ngamResult && data.ngamResult.length > 0) {
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 17px Inter, sans-serif';
+            ctx.fillStyle = '#000000';
+            const startNgamY = yBarsStart + 68 - ((data.ngamResult.length - 1) * 24) / 2;
+            data.ngamResult.forEach((txt, idx) => {
+                ctx.fillText(txt.toUpperCase(), W / 2, startNgamY + idx * 24);
+            });
+        }
     }
 
-    // Render to hidden capture target
-    const target = document.getElementById('captureTarget');
-    target.innerHTML = `
-        <div class="info-header">
-            <div class="info-content">
-                <div class="info-line"><strong>Ngày giờ:</strong> ${data.formattedDate} &nbsp;&nbsp;&nbsp;&nbsp; <strong>Phương pháp:</strong> ${methodText}</div>
-                <div class="info-line"><strong>Can chi:</strong> ${dateInfo.fullCanChi}</div>
-                <div class="info-line"><strong>Tiết khí:</strong> ${dateInfo.tietKhi} &nbsp;&nbsp;&nbsp;&nbsp; <strong>Tuần Không:</strong> <span class="highlight">${dateInfo.tuanKhong}</span></div>
-                <div class="info-line"><strong>Nhật Thần:</strong> <span class="highlight">${dateInfo.nhatThan}</span> &nbsp;&nbsp;&nbsp;&nbsp; <strong>Nguyệt Lệnh:</strong> <span class="highlight">${dateInfo.nguyetLenh}</span></div>
-            </div>
-            <div class="info-icon">
-                <img src="kha.png" alt="Dấu ấn">
-            </div>
-        </div>
-        
-        <div class="hex-visual-section">
-            <div class="hex-box">
-                <div class="hex-title">${mainName}</div>
-                ${renderHexVisual(data.lines, false)}
-                <div class="hex-family">Họ ${palaceName}${mainAttr ? ' - ' + mainAttr : ''}</div>
-            </div>
-            ${data.hoData ? `
-            <div class="hex-box hex-box-ho">
-                <div class="hex-title">${data.hoData.name}</div>
-                ${renderHexVisual(data.hoData.lines, false)}
-                <div class="hex-family">Họ ${data.hoData.palaceName}${data.hoData.attr ? ' - ' + data.hoData.attr : ''}</div>
-                ${data.ngamResult.length > 0 ? `<div class="hex-ngam-inline">${data.ngamResult.join(', ')}</div>` : ''}
-            </div>` : `
-            <div class="hex-ngam-indicator">${data.ngamResult.length > 0 ? data.ngamResult.map(t => `<span>${t}</span>`).join('') : ''}</div>
-            `}
-            <div class="hex-box">
-                <div class="hex-title">${changedName}</div>
-                ${renderHexVisual(data.lines, true)}
-                <div class="hex-family">Họ ${changedPalaceName}${changedAttr ? ' - ' + changedAttr : ''}</div>
-            </div>
-        </div>
-        </div>
+    ctx.strokeStyle = '#888888';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(padX, yDiv2);
+    ctx.lineTo(W - padX, yDiv2);
+    ctx.stroke();
 
-        <table>
-            <thead>
-                <tr>
-                    <th>Hào</th>
-                    <th>T/Ư</th>
-                    <th>Lục Thân</th>
-                    <th>Can Chi</th>
-                    <th>P.Thần</th>
-                    <th>TK</th>
-                    <th class="sep-col">Lục Thân</th>
-                    <th>Can Chi</th>
-                    <th>Lục Thú</th>
-                    <th>TK</th>
-                    <th>TS Ngày</th>
-                    <th>TS Tháng</th>
-                </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-        </table>
-        
-        <div class="shensha-section">
-            <div class="shensha-title">Thần Sát</div>
-            <div class="shensha-grid">
-                ${(() => {
-                    const movingBranches = data.linesData.filter(l => l.isMoving).flatMap(l => [l.chi, l.changed.branch]);
-                    return shensha.map(s => {
-                        let parts = s.split('</strong> ');
-                        if (parts.length > 1) {
-                            let values = parts[1];
-                            let hasMoving = false;
-                            movingBranches.forEach(b => {
-                                if (values.includes(b)) hasMoving = true;
-                                values = values.split(b).join(`<span style="color: red; font-weight: bold;">${b}</span>`);
-                            });
-                            let title = parts[0];
-                            if (hasMoving) {
-                                title = title.replace('<strong>', '<strong style="color: red;">');
-                            }
-                            return `<div class="ss-item">${title}</strong> ${values}</div>`;
-                        }
-                        return `<div class="ss-item">${s}</div>`;
-                    }).join('');
-                })()}
-                <div class="contact-info" style="grid-column: 3 / 5; text-align: center; align-self: end; padding-bottom: 5px; font-size: 17px; color: #1a1a1a; font-weight: 700; font-style: italic;">
-                    <span style="color: #c62741;">Bống</span> 0859.343.686 (ZALO)
-                </div>
-            </div>
-        </div>
-    `;
+    // 4. Bảng Dữ Liệu 12 Cột (tổng chiều rộng = 1104px = contentW)
+    const colWidths = [55, 66, 116, 116, 116, 49, 105, 111, 128, 45, 98, 99];
+    const colLefts = [];
+    let curColX = padX;
+    for (const w of colWidths) {
+        colLefts.push(curColX);
+        curColX += w;
+    }
+    const sepColX = colLefts[6];
+
+    ctx.fillStyle = '#e2e2cc';
+    ctx.fillRect(padX, tableTop, contentW, tableHeadH);
+
+    ctx.strokeStyle = '#bbbbbb';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(padX, tableTop);
+    ctx.lineTo(W - padX, tableTop);
+    ctx.moveTo(padX, tableTop + tableHeadH);
+    ctx.lineTo(W - padX, tableTop + tableHeadH);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
+    ctx.beginPath();
+    ctx.moveTo(sepColX, tableTop);
+    ctx.lineTo(sepColX, tableTop + tableHeadH);
+    ctx.stroke();
+
+    const headers = ['HÀO', 'T/Ư', 'LỤC THÂN', 'CAN CHI', 'P.THẦN', 'TK', 'LỤC THÂN', 'CAN CHI', 'LỤC THÚ', 'TK', 'TS NGÀY', 'TS THÁNG'];
+    ctx.font = 'bold 16px Inter, sans-serif';
+    ctx.fillStyle = '#1a1a1a';
+    ctx.textAlign = 'center';
+    headers.forEach((h, idx) => {
+        ctx.fillText(h, colLefts[idx] + colWidths[idx] / 2, tableTop + 25);
+    });
+
+    for (let r = 0; r < 6; r++) {
+        const i = 5 - r;
+        const line = data.linesData[i];
+        const rY = rowStartY + r * rowH;
+        const centerY = rY + 25;
+
+        ctx.strokeStyle = '#d0c8b8';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padX, rY + rowH);
+        ctx.lineTo(W - padX, rY + rowH);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
+        ctx.beginPath();
+        ctx.moveTo(sepColX, rY);
+        ctx.lineTo(sepColX, rY + rowH);
+        ctx.stroke();
+
+        const isMoving = line.isMoving;
+        const textColor = isMoving ? '#e60000' : '#000000';
+        const rowFont = isMoving ? 'bold 17.5px Inter, sans-serif' : '17.5px Inter, sans-serif';
+
+        const sym = (line.val === 1) ? '—' : (line.val === 2) ? '--' : (line.val === 3) ? 'O' : 'X';
+        const tu = line.isShi ? 'Thế' : line.isYing ? 'Ứng' : '';
+        const phucThan = line.phucThan ? `${line.phucThan.rel} - ${line.phucThan.branch}` : '-';
+        const tk = line.isTK ? 'K' : '-';
+        const ctk = line.isCTK ? 'K' : '-';
+
+        const vals = [
+            sym,
+            tu,
+            line.relation,
+            `${line.chi}-${line.hanh}`,
+            phucThan,
+            tk,
+            line.changed.relation,
+            `${line.changed.branch}-${line.changed.hanh}`,
+            line.lucThu,
+            ctk,
+            line.tsNgay,
+            line.tsThang
+        ];
+
+        vals.forEach((v, idx) => {
+            const cX = colLefts[idx] + colWidths[idx] / 2;
+            ctx.textAlign = 'center';
+            if (idx === 1 && v) {
+                ctx.font = 'bold 17.5px Inter, sans-serif';
+                ctx.fillStyle = isMoving ? '#e60000' : '#1a1a1a';
+            } else if (idx === 4 && !isMoving) {
+                ctx.font = '17.5px Inter, sans-serif';
+                ctx.fillStyle = '#1a1a1a';
+            } else {
+                ctx.font = rowFont;
+                ctx.fillStyle = textColor;
+            }
+            ctx.fillText(v, cX, centerY);
+        });
+    }
+
+    // 5. Khu Vực Thần Sát (4 cột, sạch sẽ không còn SĐT ở đáy)
+    ctx.strokeStyle = '#888888';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(padX, ssTop);
+    ctx.lineTo(W - padX, ssTop);
+    ctx.stroke();
+
+    ctx.font = 'bold 17px Inter, sans-serif';
+    ctx.fillStyle = '#1a1a1a';
+    ctx.textAlign = 'left';
+    ctx.fillText('THẦN SÁT', padX, ssTop + 28);
+
+    const movingChiSet = new Set();
+    data.linesData.forEach(line => {
+        if (line.isMoving) {
+            movingChiSet.add(line.chi);
+            movingChiSet.add(line.changed.branch);
+        }
+    });
+
+    const ssColGap = 12;
+    const itW = (contentW - 3 * ssColGap) / 4;
+    shenshaList.forEach((s, idx) => {
+        const c = idx % 4;
+        const r = Math.floor(idx / 4);
+        const itX = padX + c * (itW + ssColGap);
+        const itY = gridStartY + r * (ssItemH + ssRowGap);
+
+        ctx.strokeStyle = '#d0c8b8';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(itX, itY + ssItemH);
+        ctx.lineTo(itX + itW, itY + ssItemH);
+        ctx.stroke();
+
+        const m = s.match(/<strong>(.*?):<\/strong>\s*(.*)/);
+        if (m) {
+            const label = m[1] + ': ';
+            const val = m[2] || '-';
+            const valTokens = val.split(',');
+            const hasMoving = valTokens.some(tok => movingChiSet.has(tok.trim()));
+            const spans = [
+                {
+                    text: label,
+                    font: 'bold 17px Inter, sans-serif',
+                    color: hasMoving ? '#e60000' : '#1a1a1a'
+                }
+            ];
+            valTokens.forEach((tok, tIdx) => {
+                const trimmed = tok.trim();
+                const isTokMoving = movingChiSet.has(trimmed);
+                const prefix = tIdx === 0 ? '' : ', ';
+                spans.push({
+                    text: prefix + trimmed,
+                    font: isTokMoving ? 'bold 17px Inter, sans-serif' : '17px Inter, sans-serif',
+                    color: isTokMoving ? '#e60000' : '#1a1a1a'
+                });
+            });
+            ctx.textAlign = 'left';
+            drawCanvasSpans(ctx, spans, itX + 2, itY + 23);
+        } else {
+            const plain = s.replace(/<[^>]*>/g, '');
+            ctx.textAlign = 'left';
+            ctx.font = '17px Inter, sans-serif';
+            ctx.fillStyle = '#1a1a1a';
+            ctx.fillText(plain, itX + 2, itY + 23);
+        }
+    });
+
+    return canvas;
 }
 
+async function captureAndDisplayImage() {
+    try {
+        if (!currentHexData) return;
+        const canvas = await renderHexagramToCanvas(currentHexData);
 
-function captureAndDisplayImage() {
-    const captureArea = document.getElementById('captureArea');
-    const target = document.getElementById('captureTarget');
+        if (currentImageDataUrl && currentImageDataUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(currentImageDataUrl);
+        }
 
-    // Temporarily position capture area on screen for html2canvas
-    captureArea.style.position = 'fixed';
-    captureArea.style.left = '0';
-    captureArea.style.top = '0';
-    captureArea.style.zIndex = '-1';
-    captureArea.style.opacity = '0.01';
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        currentImageBlob = blob || dataURItoBlob(canvas.toDataURL('image/png'));
 
-    html2canvas(target, {
-        scale: 1.5,
-        useCORS: true,
-        logging: false
-    }).then(canvas => {
-        // Hide capture area again
-        captureArea.style.position = 'absolute';
-        captureArea.style.left = '-9999px';
-        captureArea.style.opacity = '1';
+        const timestamp = new Date().toISOString().slice(0, 10);
+        const filename = `luchao_${timestamp}.png`;
+        currentImageFile = currentImageBlob ? prepareFile(currentImageBlob, filename) : null;
+        currentImageDataUrl = currentImageBlob ? URL.createObjectURL(currentImageBlob) : canvas.toDataURL('image/png');
 
-        // Convert to PNG
-        currentImageDataUrl = canvas.toDataURL('image/png');
-
-        // Display image
         const imageDisplay = document.getElementById('imageDisplay');
-        imageDisplay.innerHTML = '';
+        if (imageDisplay) {
+            imageDisplay.innerHTML = '';
+            const img = document.createElement('img');
+            img.src = currentImageDataUrl;
+            img.alt = 'Kết quả quẻ Lục Hào';
+            imageDisplay.appendChild(img);
+        }
 
-        const img = document.createElement('img');
-        img.src = currentImageDataUrl;
-        img.alt = 'Kết quả quẻ Lục Hào';
-        imageDisplay.appendChild(img);
+        const loadingOverlay = document.getElementById('loading-overlay');
+        if (loadingOverlay) loadingOverlay.classList.remove('visible');
 
-        // Hide loading, show result
-        document.getElementById('loading-overlay').classList.remove('visible');
-        document.getElementById('resultSection').classList.add('visible');
+        const resultSec = document.getElementById('resultSection');
+        if (resultSec) resultSec.classList.add('visible');
+    } catch (err) {
+        console.error('Native Canvas export error:', err);
 
-        // Scroll to result
-        document.getElementById('resultSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const loadingOverlay = document.getElementById('loading-overlay');
+        if (loadingOverlay) loadingOverlay.classList.remove('visible');
 
-    }).catch(err => {
-        console.error('html2canvas error:', err);
-
-        // Hide capture area
-        captureArea.style.position = 'absolute';
-        captureArea.style.left = '-9999px';
-        captureArea.style.opacity = '1';
-
-        // Hide loading
-        document.getElementById('loading-overlay').classList.remove('visible');
-
-        alert('Có lỗi khi tạo ảnh. Vui lòng thử lại!');
-    });
+        const imageDisplay = document.getElementById('imageDisplay');
+        if (imageDisplay) {
+            imageDisplay.innerHTML = '<p style="color: #b91c1c; text-align:center; padding:20px;">Có lỗi khi tạo ảnh. Vui lòng bấm Lập Quẻ lại!</p>';
+        }
+    }
 }
 
 
@@ -1160,7 +1778,7 @@ function showToast(message) {
 }
 
 function downloadImage() {
-    if (!currentImageDataUrl) {
+    if (!currentImageBlob && !currentImageDataUrl) {
         alert('Chưa có ảnh để tải!');
         return;
     }
@@ -1168,54 +1786,15 @@ function downloadImage() {
     const timestamp = new Date().toISOString().slice(0, 10);
     const filename = `luchao_${timestamp}.png`;
 
-    // Detect if mobile device
-    const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-
-    // Convert base64 to blob
-    fetch(currentImageDataUrl)
-        .then(res => res.blob())
-        .then(blob => {
-            if (isMobile && navigator.share && navigator.canShare) {
-                // Mobile: Try Web Share API first
-                const file = new File([blob], filename, { type: 'image/png' });
-                const shareData = { files: [file] };
-
-                if (navigator.canShare(shareData)) {
-                    navigator.share(shareData)
-                        .then(() => showToast('Đã chia sẻ thành công!'))
-                        .catch((err) => {
-                            console.log('Share cancelled or failed, trying fallback');
-                            fallbackDownload(blob, filename);
-                        });
-                    return;
-                }
-            }
-
-            // Desktop and fallback: Direct download
-            fallbackDownload(blob, filename);
-            showToast('Đã tải ảnh thành công!');
-        })
-        .catch(err => {
-            console.error('Download error:', err);
-            // Ultimate fallback - direct link download
-            const link = document.createElement('a');
-            link.download = filename;
-            link.href = currentImageDataUrl;
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-        });
-}
-
-function fallbackDownload(blob, filename) {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.download = filename;
-    link.href = url;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    saveOrShare({
+        file: currentImageFile,
+        blob: currentImageBlob,
+        dataUrl: currentImageDataUrl,
+        filename: filename,
+        title: 'Quẻ Kinh Dịch Lục Hào',
+        onSuccess: showToast,
+        onError: msg => alert(msg)
+    });
 }
 
 function calculateShenSha(dCan, dChi, mChi) {
